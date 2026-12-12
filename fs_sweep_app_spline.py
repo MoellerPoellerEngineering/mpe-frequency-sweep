@@ -623,7 +623,10 @@ def _sheet_from_dataframe(df: pd.DataFrame, sheet_name: str) -> SweepSheet:
     if freq.size == 0:
         raise ValueError(f"Sheet '{sheet_name}' has empty or invalid frequency column.")
 
-    case_cols = [str(c) for c in src.columns if str(c) != "Frequency (Hz)"]
+    case_cols = [c for c in src.columns if c != "Frequency (Hz)"]
+    case_ids = tuple(map(str, case_cols))
+    if len(set(case_ids)) != len(case_ids):
+        raise ValueError(f"Sheet '{sheet_name}' has ambiguous case IDs after conversion to text.")
     n_rows = int(freq.shape[0])
     n_cases = int(len(case_cols))
     if n_cases > 0:
@@ -636,7 +639,7 @@ def _sheet_from_dataframe(df: pd.DataFrame, sheet_name: str) -> SweepSheet:
 
     return SweepSheet(
         frequency_hz=freq.astype(np.float64, copy=False),
-        case_ids=tuple(case_cols),
+        case_ids=case_ids,
         values=values,
     )
 
@@ -1077,6 +1080,21 @@ def build_plot_spline(df: Optional[SweepSheet], cases: List[str], f_base: float,
     return fig, f_series
 
 
+def _x_rows_in_r_order(fr: np.ndarray, fx: np.ndarray) -> Optional[np.ndarray]:
+    """Match measured frequencies, using the same Hz tolerance as preselection."""
+    if np.array_equal(fr, fx):
+        return None
+    if fr.shape == fx.shape:
+        ir = np.argsort(fr)
+        ix = np.argsort(fx)
+        if (np.allclose(fr[ir], fx[ix], rtol=0.0, atol=1e-9)
+                and np.all(np.diff(fr[ir]) > 0) and np.all(np.diff(fx[ix]) > 0)):
+            rows = np.empty_like(ix)
+            rows[ir] = ix
+            return rows
+    raise ValueError("X/R and Z require matching frequencies on both sheets. Check for missing or duplicate rows.")
+
+
 def _build_derived_line_spline(
     *,
     df_r: Optional[SweepSheet],
@@ -1102,13 +1120,16 @@ def _build_derived_line_spline(
     traces: List[BaseTraceType] = []
     if df_r is not None and df_x is not None:
         cd, r_map = prepare_sheet_arrays(df_r)
-        _cd2, x_map = prepare_sheet_arrays(df_x)
+        fx, x_map = prepare_sheet_arrays(df_x)
+        x_rows = _x_rows_in_r_order(cd, fx)
         freq_hz = np.asarray(cd, dtype=np.float64)
         both = [c for c in cases if (c in r_map and c in x_map)]
         f_series = sheet_frequency_values(df_r)
         for case in both:
             r = np.asarray(r_map[case], dtype=np.float64)
             x = np.asarray(x_map[case], dtype=np.float64)
+            if x_rows is not None:
+                x = x[x_rows]
             y, bad = y_builder(r, x)
             if bad is not None:
                 dropped += int(np.count_nonzero(bad))
@@ -1820,6 +1841,16 @@ def _prepare_render_context(default_path: str) -> AppRenderContext:
     if (show_plot_x or show_plot_xr or show_plot_z or show_plot_rx) and df_x is None:
         st.error(f"Sheet '{seq[1]}' is missing, but X, X/R, Z and/or R vs X scatter is enabled.")
         st.stop()
+
+    if df_r is not None and df_x is not None and (show_plot_xr or show_plot_z or show_plot_rx):
+        try:
+            _x_rows_in_r_order(df_r.frequency_hz, df_x.frequency_hz)
+        except ValueError as exc:
+            detail = " R vs X scatter uses the nearest available samples." if show_plot_rx else ""
+            st.warning(f"{seq[0]}/{seq[1]}: {exc}{detail}")
+            show_plot_xr = show_plot_z = False
+            if not (show_plot_rx or show_plot_r or show_plot_x):
+                st.stop()
 
     location_cases = filter_cases_by_location(all_cases, selected_location)
     if not location_cases:

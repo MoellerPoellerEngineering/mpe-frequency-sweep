@@ -8,6 +8,9 @@ import plotly.graph_objects as go
 
 from fs_sweep_app_spline import (
     SweepSheet,
+    _sheet_from_dataframe,
+    build_x_over_r_spline,
+    build_z_spline,
     _line_plot_header_title,
     _local_workbook_cache_stamp,
     build_rx_scatter_animated,
@@ -17,6 +20,33 @@ from preselection_shortlist import _compute_harmonic_max_points, _sheet_metadata
 
 
 class AppContractTests(unittest.TestCase):
+    def test_derived_lines_match_frequency_not_row_number(self):
+        r = SweepSheet(np.array([100., 50., 150.]), ("A",), np.array([[5.], [3.], [8.]]))
+        x = SweepSheet(np.array([50., 150., 100.]), ("A",), np.array([[4.], [15.], [12.]]))
+        for builder, expected in [(build_z_spline, [13., 5., 17.]),
+                                  (build_x_over_r_spline, [12/5, 4/3, 15/8])]:
+            fig = builder(r, x, ["A"], 50, 500, "Positive", .5, 80, False, False, True, 800, {})[0]
+            np.testing.assert_array_equal(fig.data[0].x, r.frequency_hz)
+            np.testing.assert_allclose(fig.data[0].y, expected)
+        np.testing.assert_array_equal(x.values[:, 0], [4., 15., 12.])
+
+    def test_unpaired_frequencies_are_not_broadcast_or_paired_by_position(self):
+        r = SweepSheet(np.array([50., 100.]), ("A",), np.array([[3.], [5.]]))
+        for fx in ([50.], [50., 101.], [50., 50.]):
+            x = SweepSheet(np.array(fx), ("A",), np.ones((len(fx), 1)))
+            for builder in (build_z_spline, build_x_over_r_spline):
+                with self.assertRaisesRegex(ValueError, "matching frequencies"):
+                    builder(r, x, ["A"], 50, 500, "Positive", .5, 80, False, False, True, 800, {})
+
+    def test_numeric_excel_header_retains_case_identity(self):
+        frame = pd.DataFrame({"Frequency": [50, 100], 42: [3, 5]})
+        sheet = _sheet_from_dataframe(frame, "R1")
+        self.assertEqual(sheet.case_ids, ("42",))
+        np.testing.assert_array_equal(sheet.values[:, 0], [3., 5.])
+        frame["42"] = [4, 12]
+        with self.assertRaisesRegex(ValueError, "ambiguous case IDs"):
+            _sheet_from_dataframe(frame, "R1")
+
     def test_sheet_metadata_keeps_the_compact_value_matrix(self):
         sheet = SweepSheet(
             frequency_hz=np.asarray([50.0, 100.0]),
